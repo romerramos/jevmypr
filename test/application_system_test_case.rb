@@ -1,5 +1,16 @@
 require "test_helper"
 
+# Capybara 3.40 (the latest) resets Chrome with Storage.clearDataForOrigin for origin "*", which Chrome 159 rejects as
+# an invalid URL. Clear the test server's origin instead, which holds all the storage these tests create.
+module ChromeResetForServerOrigin
+  def execute_cdp(cmd, params = {})
+    return super unless cmd == "Storage.clearDataForOrigin" && params[:origin] == "*"
+
+    super(cmd, params.merge(origin: Capybara.current_session.server.base_url))
+  end
+end
+Capybara::Selenium::Driver::ChromeDriver.prepend(ChromeResetForServerOrigin)
+
 class ApplicationSystemTestCase < ActionDispatch::SystemTestCase
   include ApiStubs
 
