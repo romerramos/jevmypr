@@ -24,7 +24,7 @@ Pick a PR from your GitHub repositories and Jev reads the diff and tags it:<br>
    *does this PR need a review from a human?*
 3. **Read the verdict.** Each member says how likely each of three options is. The board averages them and picks
    the most likely option, but never "No review" while any member rates a human review above 50%. Claude Haiku
-   then explains the votes in two sentences. The verdict page shows the summary and each member's vote:
+   then explains in two sentences how the board reached its verdict. The verdict page shows the summary and each member's vote:
 
 | Verdict | Meaning |
 |---|---|
@@ -64,7 +64,7 @@ Jev my PR only uses your data to answer the question above.
 - **Sent to the decision board (Jev at typesafe.ai, OpenAI and Google):** for the pull request you pick:
   repository name, title, description (first 5,000 characters), author login, branch names, line counts, file list
   and the diff (whole file patches, up to 100 KB).
-- **Sent to Anthropic, for the summary:** the PR title, line counts, and the members' votes. No diff or description.
+- **Sent to Anthropic, for the summary:** the members' votes and the names of files they disagreed on. No title, description or diff.
 - **Stored:** your GitHub id, login, name, avatar URL and account creation date; your GitHub token, **encrypted**
   with Active Record encryption; sign-in sessions (IP address and browser); repository-owned verdicts (GitHub
   repository ID/name, PR title, URL, author, head commit, file metadata, result and each file's verdict), shared
@@ -150,7 +150,7 @@ and `+++` lines. Patches can add up to 1 MB, but Jev reads whole patches up to 1
 ```
 
 `verdict` is `human`, `llm` or `none`, and `confidence` is the board's average probability for it. `summary` explains
-the votes in two sentences, or is `null` when it couldn't be written. `votes` has each board member's own `verdict`
+how the board reached the verdict in up to two sentences (who agreed, how close it was, files the members split on), or is `null` when it couldn't be written. `votes` has each board member's own `verdict`
 and its probability for it (`confidence`); a member that didn't answer has a `null` verdict. Each file's `votes` has
 each member's verdict for that file, `null` when it didn't answer for it. A file without a verdict says why in `skipped`: `no_patch`, `too_large`
 (left out of the 100 KB), `too_many` (Jev answers for the first 100 files) or `no_answer`. `diff_truncated` is

@@ -258,22 +258,54 @@ class PrReviewDeciderTest < ActiveSupport::TestCase
     end
   end
 
-  test "the writer explains the votes in two sentences with the option names people see, and a failed summary keeps the verdict" do
-    writer = FakeWriter.new("This fixes a README typo. Two judges lean no.\nNo judge rated Human review above 50%.")
-    board = { others: { "openai" => member([ 0.2, 0.2, 0.6 ]), "gemini" => member(error: Gemini::DecisionsClient::Error.new("down")) }, writer: writer }
+  test "the writer explains how the board decided, from facts about the votes and split files, without the PR itself" do
+    writer = FakeWriter.new("The safety rule raised No review to LLM review. Jev and OpenAI split on README.md.\nA third sentence.")
+    # Jev leans no (60%); OpenAI wants a human (55%). The average favors no (45%), but OpenAI's 55% for human
+    # triggers the safety rule, so the verdict is LLM review, which no member picked.
+    board = { others: { "openai" => member([ 0.55, 0.15, 0.3 ]), "gemini" => member(error: Gemini::DecisionsClient::Error.new("down")) }, writer: writer }
 
     result = PrReviewDecider.new(github: FakeGithub.new, jev: member([ 0.1, 0.3, 0.6 ]), **board).decide("acme/web", 7)
 
-    assert_equal "This fixes a README typo. Two judges lean no.", result.summary
-    data = JSON.parse(writer.prompts.sole[/\{.*\}/m])
-    assert_equal "Fix README typo", data.dig("pull_request", "title")
-    assert_equal({ "vote" => "No review", "probabilities" => { "Human review" => "20%", "LLM review" => "20%", "No review" => "60%" } }, data.dig("votes", "OpenAI"))
-    assert_equal "did not answer", data.dig("votes", "Gemini")
-    assert_equal "No review", data.dig("final", "verdict")
+    assert_equal "The safety rule raised No review to LLM review. Jev and OpenAI split on README.md.", result.summary
+    prompt = writer.prompts.sole
+    assert_not_includes prompt, "Fix README typo"
+    data = JSON.parse(prompt[/\{.*\}/m])
+    assert_equal [ "LLM review", "No review", "0 of 2", [ "Gemini" ], "Jev", "OpenAI" ],
+                 data.values_at("verdict", "safety_rule_raised_it_from", "agreeing_with_verdict", "did_not_answer", "most_certain", "least_certain")
+    assert_not data.key?("average_lead_over_runner_up")
+    assert_equal({ "vote" => "Human review", "probabilities" => { "Human review" => "55%", "LLM review" => "15%", "No review" => "30%" } }, data.dig("votes", "OpenAI"))
+    assert_equal [ { "file" => "README.md", "votes" => { "Jev" => "No review", "OpenAI" => "Human review" }, "verdict" => "LLM review" } ],
+                 data["files_where_judges_split"]
 
     failing = { others: board[:others], writer: FakeWriter.new(error: Anthropic::Client::Error.new("down")) }
     result = PrReviewDecider.new(github: FakeGithub.new, jev: member([ 0.1, 0.3, 0.6 ]), **failing).decide("acme/web", 7)
     assert_nil result.summary
-    assert_equal "no", result.decision.choice
+    assert_equal "llm_enough", result.decision.choice
+  end
+
+  test "a unanimous board gives the writer its lead and no facts about things that didn't happen" do
+    writer = FakeWriter.new
+    board = { others: { "openai" => member([ 0.7, 0.2, 0.1 ]), "gemini" => member([ 0.5, 0.4, 0.1 ]) }, writer: writer }
+
+    PrReviewDecider.new(github: FakeGithub.new, jev: member([ 0.6, 0.3, 0.1 ]), **board).decide("acme/web", 7)
+
+    data = JSON.parse(writer.prompts.sole[/\{.*\}/m])
+    # Averages: human 60%, LLM 30%, no 10%.
+    assert_equal({ "option" => "LLM review", "points" => 30 }, data["average_lead_over_runner_up"])
+    assert_equal [ "Human review", "3 of 3" ], data.values_at("verdict", "agreeing_with_verdict")
+    assert_empty data.keys & %w[safety_rule_raised_it_from majority_voted_otherwise did_not_answer files_where_judges_split]
+  end
+
+  test "the writer learns when the average overruled the majority" do
+    writer = FakeWriter.new
+    # Two members lean weakly towards a human review; Jev is sure an LLM review is enough. Averages: human 40%,
+    # LLM 43%, no 17%, so LLM review wins although two of three voted for a human.
+    board = { others: { "openai" => member([ 0.45, 0.4, 0.15 ]), "gemini" => member([ 0.45, 0.35, 0.2 ]) }, writer: writer }
+
+    PrReviewDecider.new(github: FakeGithub.new, jev: member([ 0.3, 0.55, 0.15 ]), **board).decide("acme/web", 7)
+
+    data = JSON.parse(writer.prompts.sole[/\{.*\}/m])
+    assert_equal "LLM review", data["verdict"]
+    assert_equal({ "option" => "Human review", "judges" => %w[OpenAI Gemini] }, data["majority_voted_otherwise"].slice("option", "judges"))
   end
 end

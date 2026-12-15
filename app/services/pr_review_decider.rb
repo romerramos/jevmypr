@@ -2,7 +2,7 @@
 # review, based on its description and changed files, and combines their answers into one verdict.
 # Each member gets one request that also asks the question for every changed file, so file verdicts cost a
 # few tokens and no extra requests. The members are asked at the same time; a member that fails is left out.
-# A small language model (writer) then explains the votes in two sentences.
+# A small language model (writer) then explains how the board reached its verdict, without describing the PR.
 #
 #   PrReviewDecider.new(github: Github::Client.new(token), jev: Jev::Client.new, **PrReviewDecider.board).decide("owner/repo", 42)
 class PrReviewDecider
@@ -92,7 +92,7 @@ class PrReviewDecider
       [ name, votes[name] || errors[name]&.message || "No answer." ]
     end.to_h
     Result.new(pull_request: pull_request, files: verdicts, decision: decision, votes: all_votes,
-               summary: summarize(pull_request, decision, all_votes),
+               summary: summarize(decision, all_votes, verdicts),
                diff_truncated: patches.compact.size < files.count { |f| f.patch.present? }, usage: responses["jev"]&.usage.to_h)
   end
 
@@ -127,40 +127,76 @@ class PrReviewDecider
       end.to_h
     end
 
-    # Two sentences on what the PR changes, how the members voted and why. Optional: no writer, or a failed
-    # call, leaves the verdict without one.
-    def summarize(pull_request, decision, votes)
+    # Up to two sentences on how the board reached its verdict: the split, the margin, the safety rule, missing
+    # members and files the members disagreed on. The writer gets votes, facts worked out here and the names of
+    # split files, but no title, description or code, so it can't describe the PR. Optional: no writer, or a
+    # failed call, leaves the verdict without one.
+    def summarize(decision, votes, verdicts)
       return unless @writer
 
-      board = {
-        pull_request: { title: pull_request.title, additions: pull_request.additions, deletions: pull_request.deletions,
-                        changed_files: pull_request.changed_files },
-        votes: votes.to_h do |name, vote|
-          [ MEMBER_NAMES.fetch(name), vote.is_a?(Decision) ? { vote: label(vote.choice), probabilities: labelled(vote.probabilities) } : "did not answer" ]
-        end,
-        final: { verdict: label(decision.choice), average_probabilities: labelled(decision.probabilities) }
-      }
       @writer.write(<<~PROMPT)
-        You explain a pull request triage verdict to developers. Three judges each estimated how likely each option
-        is; the final verdict is the option with the highest average, except that it is never "No review" when any
-        judge rates "Human review" above 50%. Write exactly two sentences, plain and friendly, no markdown. The first,
-        at most 15 words, says what the pull request changes. The second, at most 25 words, says how the judges
-        voted and why the final verdict follows; name the judges. Quote at most one percentage, and don't list line
-        or file counts, and don't restate the voting rule. Use the option names exactly as given. Don't invent details
-        that aren't in the data. Aim for this length and tone: "This adds retries to the Stripe webhook job. Jev and
-        OpenAI chose Human review and Gemini LLM review, so a teammate should take a look."
+        You explain how a pull request triage board reached its verdict. Don't describe the pull request or its
+        code: readers already know it. Each judge estimated how likely each option is; the verdict is the option
+        with the highest average, except that it is never "No review" when any judge rates "Human review" above
+        50% (the safety rule). Using only the facts below, write at most two short sentences, at most 40 words in
+        total, plain and friendly, no markdown, on how the votes produced the verdict. Pick what's most useful: a
+        unanimous or split vote and who dissented, a close lead, the safety rule raising the result, a majority
+        that the average overruled, a judge that didn't answer, files where the judges disagreed and how each was
+        settled. Mention only facts given below; anything missing below didn't happen, so mention the safety rule
+        only when safety_rule_raised_it_from is given. Quote at most two
+        percentages in total. Use the judge and option names exactly as given. For example: "Unanimous
+        for Human review, with OpenAI the most certain at 94%. They split only on the test file, where Jev and
+        Gemini's LLM review outvoted OpenAI."
 
-        #{board.to_json}
+        #{decision_facts(decision, votes, verdicts).to_json}
       PROMPT
         .split(/(?<=[.!?])\s+/).first(2).join(" ") # Haiku sometimes adds a third sentence restating the rule.
     rescue Anthropic::Client::Error
       nil
     end
 
+    MAX_SPLIT_FILES = 10
+
+    # What the writer may mention. Facts about things that didn't happen (no rule, no split, everyone answered)
+    # are left out, because the writer otherwise reports them as news.
+    def decision_facts(decision, votes, verdicts)
+      answered = votes.select { |_name, vote| vote.is_a?(Decision) }
+      ranked = decision.probabilities.sort_by { |_key, probability| -probability }
+      rule_changed = ranked.first.first != decision.choice
+      runner_up = ranked.find { |key, _probability| key != decision.choice }
+      certainty = answered.to_h { |name, vote| [ MEMBER_NAMES.fetch(name), percent(vote.probabilities[vote.choice]) ] }
+      majority, backers = answered.group_by { |_name, vote| vote.choice }.max_by { |_choice, group| group.size }
+      split_files = verdicts.select { |verdict| verdict.decision && verdict.votes.values.uniq.size > 1 }
+      missing = votes.keys.reject { |name| answered.key?(name) }
+
+      {
+        verdict: label(decision.choice),
+        average: labelled(decision.probabilities),
+        votes: answered.to_h { |name, vote| [ MEMBER_NAMES.fetch(name), { vote: label(vote.choice), probabilities: labelled(vote.probabilities) } ] },
+        agreeing_with_verdict: "#{answered.count { |_name, vote| vote.choice == decision.choice }} of #{answered.size}",
+        most_certain: (certainty.max_by(&:last).first if certainty.size > 1),
+        least_certain: (certainty.min_by(&:last).first if certainty.size > 1),
+        # The rule's margin would be negative, so it's only given when the top average won.
+        average_lead_over_runner_up: ({ option: label(runner_up.first), points: percent(decision.probabilities[decision.choice] - runner_up.last) } unless rule_changed),
+        safety_rule_raised_it_from: (label(ranked.first.first) if rule_changed),
+        majority_voted_otherwise: (if backers.size * 2 > answered.size && majority != decision.choice
+          { option: label(majority), judges: backers.map { |name, _vote| MEMBER_NAMES.fetch(name) },
+            why: "the average, which weighs how sure each judge is, favored #{label(decision.choice)}" }
+                                   end),
+        did_not_answer: (missing.map { |name| MEMBER_NAMES.fetch(name) } if missing.any?),
+        files_where_judges_split: (split_files.first(MAX_SPLIT_FILES).map do |verdict|
+          { file: verdict.file.filename, votes: verdict.votes.to_h { |name, choice| [ MEMBER_NAMES.fetch(name), label(choice) ] },
+            verdict: label(verdict.decision.choice) }
+        end if split_files.any?)
+      }.compact
+    end
+
+    def percent(probability) = (probability.to_f * 100).round
+
     def label(choice) = PrAssessment::VERDICTS.fetch(choice)[:label]
 
     def labelled(probabilities)
-      CHOICES.keys.to_h { |key| [ label(key), "#{(probabilities[key].to_f * 100).round}%" ] }
+      CHOICES.keys.to_h { |key| [ label(key), "#{percent(probabilities[key])}%" ] }
     end
 
     def questions_for(file_indexes)
