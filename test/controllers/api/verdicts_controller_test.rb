@@ -11,14 +11,18 @@ class Api::VerdictsControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "returns a compact verdict for a diff with no session, cookie or API key" do
-    stub_jev(choice: "yes", confidence: 0.72)
+    stub_jev(choice: "yes", probabilities: { "yes" => 0.72, "llm_enough" => 0.2, "no" => 0.08 })
 
     post_diff
 
     assert_response :success
     saved = PrAssessment.api.sole
-    assert_equal({ "verdict" => "human", "confidence" => 0.72, "diff_truncated" => false, "url" => verdict_url(saved.token),
-                   "files" => [ { "filename" => "app/controllers/sessions_controller.rb", "verdict" => "human" } ] }, response.parsed_body)
+    no_answer = { "model" => nil, "verdict" => nil, "confidence" => nil }
+    assert_equal({ "verdict" => "human", "confidence" => 0.72, "summary" => nil, "diff_truncated" => false, "url" => verdict_url(saved.token),
+                   "votes" => { "jev" => { "model" => "jev-1.13.0", "verdict" => "human", "confidence" => 0.72 },
+                                "openai" => no_answer, "gemini" => no_answer },
+                   "files" => [ { "filename" => "app/controllers/sessions_controller.rb", "verdict" => "human",
+                                  "votes" => { "jev" => "human", "openai" => nil, "gemini" => nil } } ] }, response.parsed_body)
     assert_match %r{\Ahttp://www.example.com/verdicts/[1-9A-HJ-NP-Za-km-z]{24}\z}, response.parsed_body["url"]
     assert_nil response.cookies["session_id"]
     assert_requested :post, Jev::Client::URL, times: 1
@@ -37,6 +41,48 @@ class Api::VerdictsControllerTest < ActionDispatch::IntegrationTest
     assert_match(/\A[1-9A-HJ-NP-Za-km-z]{24}\z/, saved.token)
     assert_in_delta PrAssessment::API_LIFETIME.from_now, saved.expires_at, 5
     assert_not saved.files.sole.key?("patch")
+  end
+
+  test "the decision board votes, and the verdict comes with its summary" do
+    stub_jev(choice: "yes", probabilities: { "yes" => 0.6, "llm_enough" => 0.3, "no" => 0.1 })
+    stub_board(openai: [ 0.7, 0.2, 0.1 ], gemini: [ 0.2, 0.7, 0.1 ], summary: "Jev and OpenAI want a human on this login change.")
+
+    post_diff
+
+    assert_response :success
+    assert_equal [ "human", 0.5, "Jev and OpenAI want a human on this login change." ], response.parsed_body.values_at("verdict", "confidence", "summary")
+    assert_equal({ "jev" => { "model" => "jev-1.13.0", "verdict" => "human", "confidence" => 0.6 },
+                   "openai" => { "model" => "gpt-6-luna", "verdict" => "human", "confidence" => 0.7 },
+                   "gemini" => { "model" => "gemini-decision-1", "verdict" => "llm", "confidence" => 0.7 } }, response.parsed_body["votes"])
+    assert_equal({ "jev" => "human", "openai" => "human", "gemini" => "llm" }, response.parsed_body["files"].sole["votes"])
+    saved = PrAssessment.api.sole
+    assert_equal %w[yes yes llm_enough], saved.votes.values_at("jev", "openai", "gemini").map { |vote| vote["choice"] }
+    assert_equal [ "jev-1.13.0", "gpt-6-luna", "gemini-decision-1" ], saved.votes.values.map { |vote| vote["model"] }
+    assert_equal({ "jev" => "yes", "openai" => "yes", "gemini" => "llm_enough" }, saved.files.sole["votes"])
+    assert_equal [ 10, 2 ], saved.jev_request.values_at(:input_tokens, :output_tokens) # the allowance counts Jev's tokens
+
+    assert_requested(:post, Openai::DecisionsClient::URL) do |request|
+      body = JSON.parse(request.body)
+      question = body["questions"].first
+      body["model"] == "gpt-6-luna" && body.dig("input", 0, "content", 0, "type") == "input_json" &&
+        body.dig("input", 0, "content", 0, "data", "title") == "Fix login redirect" &&
+        question["name"] == PrReviewDecider::QUESTION_ID && question["choices"].map { |c| c["value"] } == %w[yes llm_enough no]
+    end
+    assert_requested(:post, Gemini::DecisionsClient::URL) do |request|
+      body = JSON.parse(request.body)
+      body["model"] == "gemini-decision-1" && JSON.parse(body["input"])["title"] == "Fix login redirect" &&
+        body.dig("questions", PrReviewDecider::QUESTION_ID, "criteria").keys == %w[yes llm_enough no]
+    end
+    assert_requested(:post, Anthropic::Client::URL) do |request|
+      body = JSON.parse(request.body)
+      body["model"] == "claude-haiku-5-5" && body["thinking"] == { "type" => "disabled" }
+    end
+
+    get verdict_path(saved.token)
+    assert_select "span", text: "Jev and OpenAI want a human on this login change."
+    assert_select "#decision-board"
+    assert_select "section[aria-labelledby=decision-board] p", text: "2 of 3 agree"
+    assert_select "section[aria-labelledby=decision-board] li", text: /Gemini\s*Decisions API · gemini-decision-1.*LLM review\s*70%/m
   end
 
   test "the same diff sent again reuses its verdict without calling Jev" do
@@ -70,14 +116,15 @@ class Api::VerdictsControllerTest < ActionDispatch::IntegrationTest
     diff = DIFF.merge(files: [ { filename: "logo.png", status: "added" }, *DIFF[:files] ])
     stub_request(:post, Jev::Client::URL).to_return(json_response({
       model: "jev-1.13.0", usage: {},
-      answers: { PrReviewDecider::QUESTION_ID => { choice: "llm_enough", probabilities: {}, confidence: 0.6 },
-                 "file_1" => { choice: "no", probabilities: {}, confidence: 0.6 } }
+      answers: { PrReviewDecider::QUESTION_ID => { choice: "llm_enough", probabilities: { llm_enough: 0.6, no: 0.4 }, confidence: 0.6 },
+                 "file_1" => { choice: "no", probabilities: { no: 0.6, llm_enough: 0.4 }, confidence: 0.6 } }
     }))
 
     post_diff(diff)
 
     assert_equal [ { "filename" => "logo.png", "verdict" => nil, "skipped" => "no_patch" },
-                   { "filename" => "app/controllers/sessions_controller.rb", "verdict" => "none" } ], response.parsed_body["files"]
+                   { "filename" => "app/controllers/sessions_controller.rb", "verdict" => "none",
+                     "votes" => { "jev" => "none", "openai" => nil, "gemini" => nil } } ], response.parsed_body["files"]
   end
 
   test "an invalid diff is refused before Jev is asked" do

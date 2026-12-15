@@ -87,7 +87,7 @@ class PrAssessmentCreatorTest < ActiveSupport::TestCase
     assert @worker.join(5)
 
     saved = @worker.value
-    assert_equal [ "api", "no", 0.8, diff.sha256 ], saved.values_at(:source, :choice, :confidence, :diff_sha256)
+    assert_equal [ "api", "no", 0.9, diff.sha256 ], saved.values_at(:source, :choice, :confidence, :diff_sha256)
     assert_equal saved, diff_creator.call.call_for_diff(diff)
     request = JevRequest.where(diff_sha256: diff.sha256).sole
     assert_equal saved.jev_request, request

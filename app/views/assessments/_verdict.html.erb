@@ -1,9 +1,10 @@
-<%# Jev's verdict: headline, summary, probabilities and confidence. Locals: assessment. %>
+<%# The board's verdict: headline, summary, averaged probabilities, and each member's vote. Locals: assessment. %>
 <% verdict = assessment.verdict %>
+<% board = assessment.board_votes %>
 <h1 class="font-display text-4xl font-extrabold leading-[1.05] sm:text-5xl"><%= verdict[:headline] %></h1>
 <p class="mt-4 max-w-xl text-lg leading-relaxed text-base-content/75"><%= verdict[:summary] %></p>
 
-<dl class="mt-8 max-w-xl space-y-3" aria-label="How likely Jev thinks each option is">
+<dl class="mt-8 max-w-xl space-y-3" aria-label="<%= board.size > 1 ? "How likely the board thinks each option is, on average" : "How likely Jev thinks each option is" %>">
   <% assessment.ranked_probabilities.each do |key, option, probability| %>
     <div class="grid grid-cols-[8.5rem_minmax(0,1fr)_3.5rem] items-center gap-3 <%= "font-semibold" if key == assessment.choice %>">
       <dt class="flex items-center gap-2 text-sm">
@@ -18,7 +19,41 @@
   <% end %>
 </dl>
 
-<p class="mt-4 text-sm text-base-content/60">
-  <% if assessment.confidence %>Jev is <%= number_to_percentage(assessment.confidence * 100, precision: 0) %> confident in this call.<% end %>
-  Assessed <%= time_ago_in_words(assessment.created_at) %> ago with <%= assessment.jev_model %>.
+<% if board.size > 1 %>
+  <section class="mt-8 max-w-xl" aria-labelledby="decision-board">
+    <% answered = board.count { |*, option, _vote| option } %>
+    <% agreeing = board.count { |*, vote| vote["choice"] == assessment.choice } %>
+    <div class="flex flex-wrap items-baseline justify-between gap-2 border-b border-base-300 pb-2">
+      <h2 id="decision-board" class="font-display text-lg font-bold">Decision board</h2>
+      <p class="text-sm text-base-content/65"><%= agreeing %> of <%= answered %> agree</p>
+    </div>
+    <ul class="divide-y divide-base-300/70">
+      <% board.each do |name, api, model, option, vote| %>
+        <li class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 py-2.5 text-sm">
+          <span class="min-w-0">
+            <span class="font-semibold"><%= name %></span>
+            <span class="block text-xs text-base-content/55"><%= api %><% if model %> · <span class="font-mono whitespace-nowrap"><%= model %></span><% end %></span>
+          </span>
+          <% if option %>
+            <span class="inline-flex items-center gap-1.5 justify-self-end">
+              <span class="status <%= option[:status_class] %>" aria-hidden="true"></span>
+              <%= option[:label] %>
+              <span class="tabular-nums text-base-content/60"><%= number_to_percentage(vote.dig("probabilities", vote["choice"]).to_f * 100, precision: 0) %></span>
+            </span>
+          <% else %>
+            <span class="justify-self-end text-base-content/55" title="<%= vote["error"] %>">Didn't answer</span>
+          <% end %>
+        </li>
+      <% end %>
+    </ul>
+  </section>
+<% end %>
+
+<p class="mt-4 max-w-xl text-sm text-base-content/60">
+  <% if board.size > 1 %>
+    <span class="text-base-content/80"><%= assessment.summary.presence || "The board averages its members' estimates. It never says “No review” when a member rates a human review above 50%." %></span>
+  <% elsif assessment.confidence %>
+    Jev is <%= number_to_percentage(assessment.confidence * 100, precision: 0) %> confident in this call.
+  <% end %>
+  Assessed <%= time_ago_in_words(assessment.created_at) %> ago<% if board.size <= 1 %> with <%= assessment.jev_model %><% end %>.
 </p>

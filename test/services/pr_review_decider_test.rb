@@ -45,8 +45,8 @@ class PrReviewDeciderTest < ActiveSupport::TestCase
 
     assert_equal "no", result.decision.choice
     assert_equal 0.8, result.decision.probabilities["no"]
-    assert_equal 0.74, result.decision.confidence
-    assert_equal "jev-1.13.0", result.decision.model
+    assert_equal 0.8, result.decision.confidence
+    assert_equal "jev-1.13.0", result.votes["jev"].model
     assert_equal "Fix README typo", result.pull_request.title
     assert_not result.diff_truncated
 
@@ -61,7 +61,7 @@ class PrReviewDeciderTest < ActiveSupport::TestCase
 
   test "asks about every file in the same request, pointing each question at its file" do
     files = [ FakeGithub.file("app/auth.rb", "+token check"), FakeGithub.file("logo.png", nil), FakeGithub.file("README.md", "+typo") ]
-    jev = FakeJev.new({ "choice" => "llm_enough", "probabilities" => {}, "confidence" => 0.6 },
+    jev = FakeJev.new({ "choice" => "llm_enough", "probabilities" => { "llm_enough" => 0.6 }, "confidence" => 0.6 },
                       answers: { "file_0" => { "choice" => "yes", "probabilities" => { "yes" => 0.9 }, "confidence" => 0.8 } })
 
     result = PrReviewDecider.new(github: FakeGithub.new(files: files), jev: jev).decide("acme/web", 7)
@@ -79,7 +79,7 @@ class PrReviewDeciderTest < ActiveSupport::TestCase
 
   test "a missing file answer leaves only that file without a verdict" do
     files = [ FakeGithub.file("a.rb", "+a"), FakeGithub.file("b.rb", "+b") ]
-    jev = FakeJev.new({ "choice" => "no", "probabilities" => {}, "confidence" => 0.6 }, answers: { "file_1" => { "choice" => "maybe" } })
+    jev = FakeJev.new({ "choice" => "no", "probabilities" => { "no" => 0.6 }, "confidence" => 0.6 }, answers: { "file_1" => { "choice" => "maybe" } })
 
     result = PrReviewDecider.new(github: FakeGithub.new(files: files), jev: jev).decide("acme/web", 7)
 
@@ -167,5 +167,113 @@ class PrReviewDeciderTest < ActiveSupport::TestCase
     end
     assert_equal diff.pull_request, error.pull_request
     assert_equal "This diff is too big for Jev to read in one go.", error.message
+  end
+
+  # A member answering every question with these probabilities (yes, llm_enough, no), or raising error.
+  def member(probabilities = nil, model: "member-1", error: nil)
+    member = Object.new
+    member.define_singleton_method(:ask) do |questions:, **|
+      raise error if error
+
+      answer = { "probabilities" => PrReviewDecider::CHOICES.keys.zip(probabilities).to_h,
+                 "choice" => PrReviewDecider::CHOICES.keys[probabilities.index(probabilities.max)], "confidence" => probabilities.max }
+      Jev::Client::Response.new(model: model, answers: questions.keys.to_h { |id| [ id, answer ] }, usage: { "input_tokens" => 7 })
+    end
+    member
+  end
+
+  class FakeWriter
+    attr_reader :prompts
+
+    def initialize(text = "Two judges lean no.", error: nil) = (@text, @error, @prompts = text, error, [])
+
+    def write(prompt)
+      @prompts << prompt
+      raise @error if @error
+
+      @text
+    end
+  end
+
+  test "the board averages its members' probabilities instead of counting their votes" do
+    # Two members lean weakly towards no review; one is sure an LLM review is needed. Counting votes would say
+    # "no"; the average (yes 0.12, llm 0.57, no 0.32) says "llm_enough".
+    board = { others: { "openai" => member([ 0.15, 0.40, 0.45 ]), "gemini" => member([ 0.05, 0.90, 0.05 ]) } }
+
+    result = PrReviewDecider.new(github: FakeGithub.new, jev: member([ 0.15, 0.40, 0.45 ], model: "jev-1.14.0"), **board).decide("acme/web", 7)
+
+    assert_equal "llm_enough", result.decision.choice
+    assert_in_delta 0.5667, result.decision.confidence, 0.0001
+    assert_in_delta 0.3167, result.decision.probabilities["no"], 0.0001
+    assert_equal %w[no no llm_enough], result.votes.values.map(&:choice)
+    assert_equal "llm_enough", result.files.sole.decision.choice
+    assert_equal({ "jev" => "no", "openai" => "no", "gemini" => "llm_enough" }, result.files.sole.votes)
+  end
+
+  test "the board never says no review while a member rates a human review above half" do
+    board = { others: { "openai" => member([ 0.02, 0.03, 0.95 ]), "gemini" => member([ 0.02, 0.03, 0.95 ]) } }
+
+    result = PrReviewDecider.new(github: FakeGithub.new, jev: member([ 0.55, 0.05, 0.40 ]), **board).decide("acme/web", 7)
+
+    assert_operator result.decision.probabilities["no"], :>, result.decision.probabilities["llm_enough"]
+    assert_equal "llm_enough", result.decision.choice
+
+    calm = PrReviewDecider.new(github: FakeGithub.new, jev: member([ 0.50, 0.10, 0.40 ]), **board).decide("acme/web", 7)
+    assert_equal "no", calm.decision.choice # exactly half isn't above half
+  end
+
+  test "a member that fails is left out and its error is kept with the votes" do
+    board = { others: { "openai" => member(error: Openai::DecisionsClient::Error.new("Couldn't reach OpenAI (TimeoutError).")),
+                        "gemini" => member([ 0.1, 0.2, 0.7 ]) } }
+    jev = member([ 0.6, 0.3, 0.1 ], model: "jev-1.14.0")
+
+    result = PrReviewDecider.new(github: FakeGithub.new, jev: jev, **board).decide("acme/web", 7) { |usage| @usage = usage }
+
+    # Jev and Gemini average (0.35, 0.25, 0.4): "no" leads, but Jev rates a human review at 0.6.
+    assert_equal "llm_enough", result.decision.choice
+    assert_equal({ "input_tokens" => 7 }, @usage)
+    assert_equal "Couldn't reach OpenAI (TimeoutError).", result.votes["openai"]
+    assert_equal %w[jev openai gemini], result.votes.keys
+  end
+
+  test "the board decides without Jev when Jev fails, and reports Jev's error when nobody answers" do
+    jev = member(error: Jev::Client::Unavailable.new("Jev is busy right now (HTTP 529)."))
+    board = { others: { "openai" => member([ 0.1, 0.8, 0.1 ]) } }
+
+    result = PrReviewDecider.new(github: FakeGithub.new, jev: jev, **board).decide("acme/web", 7)
+    assert_equal "llm_enough", result.decision.choice
+    assert_equal({}, result.usage)
+
+    error = assert_raises(Jev::Client::Unavailable) do
+      PrReviewDecider.new(github: FakeGithub.new, jev: jev, others: { "openai" => member(error: Openai::DecisionsClient::Error.new("down")) }).decide("acme/web", 7)
+    end
+    assert_equal "Jev is busy right now (HTTP 529).", error.message
+  end
+
+  test "too big for Jev is too big for the board, whatever the others say" do
+    jev = member(error: Jev::Client::TooLarge.new("too big"))
+
+    assert_raises(PrReviewDecider::TooLarge) do
+      PrReviewDecider.new(github: FakeGithub.new, jev: jev, others: { "openai" => member([ 0.1, 0.8, 0.1 ]) }).decide("acme/web", 7)
+    end
+  end
+
+  test "the writer explains the votes in two sentences with the option names people see, and a failed summary keeps the verdict" do
+    writer = FakeWriter.new("This fixes a README typo. Two judges lean no.\nNo judge rated Human review above 50%.")
+    board = { others: { "openai" => member([ 0.2, 0.2, 0.6 ]), "gemini" => member(error: Gemini::DecisionsClient::Error.new("down")) }, writer: writer }
+
+    result = PrReviewDecider.new(github: FakeGithub.new, jev: member([ 0.1, 0.3, 0.6 ]), **board).decide("acme/web", 7)
+
+    assert_equal "This fixes a README typo. Two judges lean no.", result.summary
+    data = JSON.parse(writer.prompts.sole[/\{.*\}/m])
+    assert_equal "Fix README typo", data.dig("pull_request", "title")
+    assert_equal({ "vote" => "No review", "probabilities" => { "Human review" => "20%", "LLM review" => "20%", "No review" => "60%" } }, data.dig("votes", "OpenAI"))
+    assert_equal "did not answer", data.dig("votes", "Gemini")
+    assert_equal "No review", data.dig("final", "verdict")
+
+    failing = { others: board[:others], writer: FakeWriter.new(error: Anthropic::Client::Error.new("down")) }
+    result = PrReviewDecider.new(github: FakeGithub.new, jev: member([ 0.1, 0.3, 0.6 ]), **failing).decide("acme/web", 7)
+    assert_nil result.summary
+    assert_equal "no", result.decision.choice
   end
 end

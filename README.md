@@ -17,10 +17,14 @@ Pick a PR from your GitHub repositories and Jev reads the diff and tags it:<br>
 ## How it works
 
 1. **Sign in with GitHub** and pick one of your repositories (pin the ones you use most).
-2. **Pick an open pull request.** Jev my PR sends its title, description, file list and diff to
-   [Jev](https://typesafe.ai), a small classification model, with one question:
+2. **Pick an open pull request.** Jev my PR sends its title, description, file list and diff to a **decision
+   board** of three small classification models, [Jev](https://typesafe.ai),
+   [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions) and
+   [Gemini Decision 1](https://aistudio.google.com/docs/models/gemini-decision-1), with one question:
    *does this PR need a review from a human?*
-3. **Read the verdict.** Jev answers with one of three options and how sure it is:
+3. **Read the verdict.** Each member says how likely each of three options is. The board averages them and picks
+   the most likely option, but never "No review" while any member rates a human review above 50%. Claude Haiku
+   then explains the votes in two sentences. The verdict page shows the summary and each member's vote:
 
 | Verdict | Meaning |
 |---|---|
@@ -57,16 +61,17 @@ Jev my PR only uses your data to answer the question above.
 
 - **GitHub:** it asks for the `read:user` and `repo` scopes. `repo` is the only way GitHub offers to read private
   repositories; the app only ever *reads* (repositories, pull requests, files and diffs) and never writes.
-- **Sent to Jev (typesafe.ai):** for the pull request you pick: repository name, title, description (first
-  5,000 characters), author login, branch names, line counts, file list and the diff
-  (whole file patches, up to 100 KB).
+- **Sent to the decision board (Jev at typesafe.ai, OpenAI and Google):** for the pull request you pick:
+  repository name, title, description (first 5,000 characters), author login, branch names, line counts, file list
+  and the diff (whole file patches, up to 100 KB).
+- **Sent to Anthropic, for the summary:** the PR title, line counts, and the members' votes. No diff or description.
 - **Stored:** your GitHub id, login, name, avatar URL and account creation date; your GitHub token, **encrypted**
   with Active Record encryption; sign-in sessions (IP address and browser); repository-owned verdicts (GitHub
   repository ID/name, PR title, URL, author, head commit, file metadata, result and each file's verdict), shared
   too-big marks, request/token usage, your private vote and optional reason, and your pinned repositories.
-  Patches are sent to Jev but are not stored. The GitHub PR author is repository metadata, not account attribution.
+  Patches are sent to the decision board but are not stored. The GitHub PR author is repository metadata, not account attribution.
 - **Diffs sent to the [open API](#open-api):** what the caller sends (repository name, title, description, branch
-  names, file list and patches) goes to Jev the same way. Kept for 30 days and then deleted: the diff's SHA-256
+  names, file list and patches) goes to the decision board the same way. Kept for 30 days and then deleted: the diff's SHA-256
   hash, its title, line counts, file names and statuses, the verdicts, and a random 24-character token in its
   link; plus anonymous token usage. **Anyone with the link** can open that verdict page until it expires; it's kept
   out of search engines and caches. Not stored: patches, the description, branch and repository
@@ -104,7 +109,7 @@ Jev my PR is free and runs on a small monthly budget, so there are limits (see
 
 ## Open API
 
-Other tools can ask Jev about any diff, with no sign-in, cookie or API key: `POST /api/verdicts` with a JSON
+Other tools can ask the decision board about any diff, with no sign-in, cookie or API key: `POST /api/verdicts` with a JSON
 body.
 
 ```sh
@@ -129,8 +134,14 @@ and `+++` lines. Patches can add up to 1 MB, but Jev reads whole patches up to 1
 {
   "verdict": "none",
   "confidence": 0.8,
+  "summary": "This PR fixes a typo in the README. All three judges called it trivial, so nobody needs to review it.",
+  "votes": {
+    "jev": { "model": "jev-1.14.0", "verdict": "none", "confidence": 0.71 },
+    "openai": { "model": "gpt-6-luna", "verdict": "none", "confidence": 0.93 },
+    "gemini": { "model": "gemini-decision-1", "verdict": "none", "confidence": 0.76 }
+  },
   "files": [
-    { "filename": "README.md", "verdict": "none" },
+    { "filename": "README.md", "verdict": "none", "votes": { "jev": "none", "openai": "none", "gemini": "none" } },
     { "filename": "logo.png", "verdict": null, "skipped": "no_patch" }
   ],
   "diff_truncated": false,
@@ -138,7 +149,10 @@ and `+++` lines. Patches can add up to 1 MB, but Jev reads whole patches up to 1
 }
 ```
 
-`verdict` is `human`, `llm` or `none`. A file without a verdict says why in `skipped`: `no_patch`, `too_large`
+`verdict` is `human`, `llm` or `none`, and `confidence` is the board's average probability for it. `summary` explains
+the votes in two sentences, or is `null` when it couldn't be written. `votes` has each board member's own `verdict`
+and its probability for it (`confidence`); a member that didn't answer has a `null` verdict. Each file's `votes` has
+each member's verdict for that file, `null` when it didn't answer for it. A file without a verdict says why in `skipped`: `no_patch`, `too_large`
 (left out of the 100 KB), `too_many` (Jev answers for the first 100 files) or `no_answer`. `diff_truncated` is
 true when patches were left out. `url` is the verdict's page: anyone with the link can open it, with no sign-in,
 until the verdict expires. The same diff sent again (same files and patches) returns the saved verdict, and the

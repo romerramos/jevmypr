@@ -20,8 +20,10 @@ class PrAssessmentCreator
   end
 
   # ip_digest: JevRequest.ip_digest of an anonymous caller, for the API's per-IP allowance.
-  def initialize(user:, repository:, github:, jev:, fresh: false, ip_digest: nil)
+  # others and writer: the rest of the decision board (PrReviewDecider.board).
+  def initialize(user:, repository:, github:, jev:, others: {}, writer: nil, fresh: false, ip_digest: nil)
     @user, @repository, @github, @jev, @fresh, @ip_digest = user, repository, github, jev, fresh, ip_digest
+    @others, @writer = others, writer
   end
 
   def call(pull_request)
@@ -89,7 +91,7 @@ class PrAssessmentCreator
       files = @diff ? @diff.files : current_pull_request_files
 
       @request.update!(sent_at: Time.current)
-      result = PrReviewDecider.new(github: @github, jev: @jev).decide(@diff ? @diff.repository : @repository.full_name, @pull_request.number,
+      result = PrReviewDecider.new(github: @github, jev: @jev, others: @others, writer: @writer).decide(@diff ? @diff.repository : @repository.full_name, @pull_request.number,
         pull_request: @pull_request, files: files) do |usage|
         # Account for a paid response even if its answers turn out to be invalid.
         @request.update!(input_tokens: usage["input_tokens"].to_i, output_tokens: usage["output_tokens"].to_i)

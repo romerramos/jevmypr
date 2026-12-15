@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_10_11_160000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_15_165443) do
   create_table "feedbacks", force: :cascade do |t|
     t.integer "pr_assessment_id", null: false
     t.integer "user_id", null: false
@@ -99,6 +99,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_10_11_160000) do
     t.string "diff_sha256"
     t.string "token"
     t.datetime "expires_at"
+    t.json "votes", default: {}, null: false
+    t.text "summary"
     t.index ["created_at"], name: "index_pr_assessments_on_created_at"
     t.index ["diff_sha256", "created_at"], name: "index_pr_assessments_on_diff_sha256_and_created_at"
     t.index ["expires_at"], name: "index_pr_assessments_on_expires_at"

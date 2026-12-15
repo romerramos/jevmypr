@@ -35,6 +35,7 @@
         </span>
         <% if (option = PrAssessment::VERDICTS[file["choice"]]) %>
           <% odds = PrAssessment::VERDICTS.map { |key, o| "#{o[:label]} #{number_to_percentage(file.dig("probabilities", key).to_f * 100, precision: 0)}" } %>
+          <% odds += file["votes"].to_h.map { |name, choice| "#{PrReviewDecider::MEMBER_NAMES[name]}: #{PrAssessment::VERDICTS.dig(choice, :label)}" } %>
           <span class="col-start-2 inline-flex items-center gap-1.5 text-base-content/75 sm:col-start-auto" title="<%= odds.join(" · ") %>">
             <span class="status <%= option[:status_class] %>" aria-hidden="true"></span>
             <%= option[:label] %>

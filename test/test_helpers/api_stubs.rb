@@ -62,14 +62,35 @@ module ApiStubs
       additions: 12, deletions: 3, changed_files: 1, updated_at: 1.hour.ago.iso8601 }
   end
 
-  # Answers the PR question and the question for the PR's one file (file_0) the same way.
-  def stub_jev(choice:, probabilities: { "yes" => 0.7, "llm_enough" => 0.2, "no" => 0.1 }, confidence: 0.6)
+  # Answers the PR question and the question for the PR's one file (file_0) the same way. Like the real API,
+  # the choice is the most probable option: 80% unless probabilities say otherwise.
+  def stub_jev(choice:, probabilities: nil, confidence: 0.6)
+    probabilities ||= PrReviewDecider::CHOICES.keys.to_h { |key| [ key, key == choice ? 0.8 : 0.1 ] }
     answer = { type: "choice", choice: choice, probabilities: probabilities, confidence: confidence }
     stub_request(:post, Jev::Client::URL).to_return(json_response({
       model: "jev-1.13.0",
       answers: { PrReviewDecider::QUESTION_ID => answer, "#{PrReviewDecider::FILE_QUESTION_PREFIX}0" => answer },
       usage: { input_tokens: 10, output_tokens: 2 }
     }))
+  end
+
+  # The other board members vote with these probabilities (yes, llm_enough, no) on the PR and its file_0, and the
+  # summary writer answers with summary. Each answers in its own API's format.
+  def stub_board(openai:, gemini:, summary: "Two of three judges want a human.")
+    keys = PrReviewDecider::CHOICES.keys
+    questions = [ PrReviewDecider::QUESTION_ID, "#{PrReviewDecider::FILE_QUESTION_PREFIX}0" ]
+    choice = ->(probabilities) { keys[probabilities.index(probabilities.max)] }
+
+    stub_request(:post, Openai::DecisionsClient::URL).to_return(json_response({ model: "gpt-6-luna", usage: { input_tokens: 40 },
+      answers: questions.map do |name|
+        { type: "choice", name: name, choice: choice[openai], confidence: openai.max,
+          probabilities: keys.zip(openai).map { |value, probability| { value: value, probability: probability } } }
+      end }))
+    stub_request(:post, Gemini::DecisionsClient::URL).to_return(json_response({ usage: { total_input_tokens: 50 },
+      answers: questions.to_h do |name|
+        [ name, { type: "choice", choice: choice[gemini], confidence: gemini.max, probabilities: keys.zip(gemini).to_h } ]
+      end }))
+    stub_request(:post, Anthropic::Client::URL).to_return(json_response({ content: [ { type: "text", text: summary } ] }))
   end
 end
 

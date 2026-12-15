@@ -31,7 +31,7 @@ class AssessmentsController < ApplicationController
   end
 
   def create
-    assessment = PrAssessmentCreator.new(user: Current.user, repository: @repository, github: github, jev: jev,
+    assessment = PrAssessmentCreator.new(user: Current.user, repository: @repository, github: github, jev: jev, **board,
                                          fresh: fresh_analysis?).call(@pull_request)
 
     redirect_to assessment_path(assessment)
@@ -60,6 +60,9 @@ class AssessmentsController < ApplicationController
     def jev
       previewing? ? Jev::PreviewClient.new : Jev::Client.new
     end
+
+    # Previews ask only the sample Jev, so they never reach OpenAI, Gemini or Anthropic.
+    def board = previewing? ? {} : PrReviewDecider.board
 
     def default_frame = "verdicts"
 

@@ -4,7 +4,11 @@ module AppSecrets
   SOURCES = {
     github_client_id: [ %i[github client_id], "GITHUB_CLIENT_ID" ],
     github_client_secret: [ %i[github client_secret], "GITHUB_CLIENT_SECRET" ],
-    typesafe_api_key: [ %i[typesafe api_key], "TYPESAFE_API_KEY" ]
+    typesafe_api_key: [ %i[typesafe api_key], "TYPESAFE_API_KEY" ],
+    # The decision board's other two members and the summary writer. A missing key leaves that member out.
+    openai_api_key: [ %i[openai api_key], "OPENAI_API_KEY" ],
+    gemini_api_key: [ %i[gemini api_key], "GEMINI_API_KEY" ],
+    anthropic_api_key: [ %i[anthropic api_key], "CLAUDE_API_KEY" ]
   }.freeze
 
   def self.[](name)

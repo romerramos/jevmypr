@@ -2,13 +2,13 @@ class PrAssessment < ApplicationRecord
   # Class names are spelled out in full so Tailwind can find them.
   VERDICTS = {
     "yes" => { label: "Human review", needs: "a human review", headline: "Get a human on this.", icon: "user-round-check",
-               summary: "Jev thinks a human reviewer would be useful here. Consider asking a teammate to take a look before merging.",
+               summary: "The board thinks a human reviewer would be useful here. Consider asking a teammate to take a look before merging.",
                status_class: "status-error", progress_class: "progress-error" },
     "llm_enough" => { label: "LLM review", needs: "an LLM review", headline: "An LLM review is enough.", icon: "bot",
                       summary: "The changes are real but low-risk. An automated LLM review should catch what matters.",
                       status_class: "status-warning", progress_class: "progress-warning" },
     "no" => { label: "No review", needs: "no review", headline: "Safe to merge without review.", icon: "check",
-              summary: "Jev found only trivial changes. Nobody needs to review this one.",
+              summary: "The board found only trivial changes. Nobody needs to review this one.",
               status_class: "status-success", progress_class: "progress-success" }
   }.freeze
   # Why a file has no verdict of its own, kept short enough to sit where its verdict would be.
@@ -127,10 +127,7 @@ class PrAssessment < ApplicationRecord
       choice: decision.choice,
       probabilities: decision.probabilities,
       confidence: decision.confidence,
-      jev_model: decision.model,
-      diff_truncated: result.diff_truncated,
-      input_tokens: result.usage["input_tokens"].to_i,
-      output_tokens: result.usage["output_tokens"].to_i
+      **board_attributes(result)
     )
   end
 
@@ -151,19 +148,30 @@ class PrAssessment < ApplicationRecord
       choice: decision.choice,
       probabilities: decision.probabilities,
       confidence: decision.confidence,
-      jev_model: decision.model,
-      diff_truncated: result.diff_truncated,
-      input_tokens: result.usage["input_tokens"].to_i,
-      output_tokens: result.usage["output_tokens"].to_i
+      **board_attributes(result)
     )
   end
 
-  # The file's metadata plus Jev's verdict for it, or why there is none. Patches aren't stored.
+  # The board's votes and summary, Jev's model and Jev's token counts.
+  def self.board_attributes(result)
+    votes = result.votes.transform_values do |vote|
+      if vote.is_a?(PrReviewDecider::Decision)
+        { "model" => vote.model, "choice" => vote.choice, "probabilities" => vote.probabilities, "confidence" => vote.confidence }
+      else
+        { "error" => vote }
+      end
+    end
+    { votes: votes, summary: result.summary, jev_model: votes.dig("jev", "model"), diff_truncated: result.diff_truncated,
+      input_tokens: result.usage["input_tokens"].to_i, output_tokens: result.usage["output_tokens"].to_i }
+  end
+
+  # The file's metadata plus the board's verdict and each member's vote, or why there is none. Patches aren't stored.
   def self.file_entry(verdict)
     file = verdict.file
     entry = { "filename" => file.filename, "status" => file.status, "additions" => file.additions, "deletions" => file.deletions }
     if (decision = verdict.decision)
-      entry.merge("choice" => decision.choice, "probabilities" => decision.probabilities, "confidence" => decision.confidence)
+      entry.merge("choice" => decision.choice, "probabilities" => decision.probabilities, "confidence" => decision.confidence,
+                  "votes" => verdict.votes)
     else
       entry.merge("skipped" => verdict.skipped.to_s)
     end
@@ -171,6 +179,16 @@ class PrAssessment < ApplicationRecord
 
   def verdict
     VERDICTS.fetch(choice)
+  end
+
+  # Each board member's vote in board order: [name, model, VERDICTS entry or nil, vote hash]. Empty for
+  # verdicts from before the board, which were Jev's alone.
+  def board_votes
+    PrReviewDecider::MEMBERS.filter_map do |name|
+      next unless (vote = votes.to_h[name])
+
+      [ PrReviewDecider::MEMBER_NAMES.fetch(name), PrReviewDecider::MEMBER_APIS.fetch(name), vote["model"], VERDICTS[vote["choice"]], vote ]
+    end
   end
 
   # Files that need the most attention first (human, LLM, none, then those without a verdict),

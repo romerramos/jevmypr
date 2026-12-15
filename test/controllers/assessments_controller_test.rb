@@ -19,9 +19,9 @@ class AssessmentsControllerTest < ActionDispatch::IntegrationTest
     assert_equal repositories(:web), assessment.repository
     assert_equal "sha-7", assessment.head_sha
     assert_equal [ "acme/web", 7, "yes", "jev-1.13.0" ], [ assessment.repo_full_name, assessment.pr_number, assessment.choice, assessment.jev_model ]
-    assert_equal 0.7, assessment.probabilities["yes"]
+    assert_equal 0.8, assessment.probabilities["yes"]
     file = assessment.files.sole
-    assert_equal [ "app/controllers/sessions_controller.rb", "yes", 0.7 ], file.values_at("filename", "choice", "probabilities").then { |n, c, p| [ n, c, p["yes"] ] }
+    assert_equal [ "app/controllers/sessions_controller.rb", "yes", 0.8 ], file.values_at("filename", "choice", "probabilities").then { |n, c, p| [ n, c, p["yes"] ] }
     assert_not file.key?("patch")
     assert_requested :post, Jev::Client::URL, times: 1
 

@@ -1,5 +1,5 @@
 module Api
-  # The open JSON API: send a diff, get Jev's verdict. No session, cookie or API key, so other tools
+  # The open JSON API: send a diff, get the decision board's verdict and its summary. No session, cookie or API key, so other tools
   # can call it directly. The same diff sent again reuses its verdict for free.
   #
   #   curl -X POST https://jevmypr.romerramos.me/api/verdicts -H "Content-Type: application/json" \
@@ -31,7 +31,7 @@ module Api
         return render_error(:invalid_diff, payload.error_messages.to_sentence, :unprocessable_content, details: payload.error_messages)
       end
 
-      assessment = PrAssessmentCreator.new(user: nil, repository: nil, github: nil, jev: jev,
+      assessment = PrAssessmentCreator.new(user: nil, repository: nil, github: nil, jev: jev, **board,
                                         ip_digest: JevRequest.ip_digest(request.remote_ip)).call_for_diff(payload)
       render json: verdict_json(assessment)
     rescue PrReviewDecider::TooLarge
@@ -69,12 +69,24 @@ module Api
         DevelopmentPreview.enabled? ? Jev::PreviewClient.new : Jev::Client.new
       end
 
+      def board = DevelopmentPreview.enabled? ? {} : PrReviewDecider.board
+
       def verdict_json(assessment)
+        members = assessment.votes.to_h
         files = assessment.files.map do |file|
-          { filename: file["filename"], verdict: VERDICT_NAMES[file["choice"]] }.merge(file["skipped"] ? { skipped: file["skipped"] } : {})
+          entry = { filename: file["filename"], verdict: VERDICT_NAMES[file["choice"]] }
+          next entry.merge(skipped: file["skipped"]) if file["skipped"]
+
+          entry.merge(votes: members.keys.index_with { |name| VERDICT_NAMES[file["votes"].to_h[name]] })
         end
-        { verdict: VERDICT_NAMES.fetch(assessment.choice), confidence: assessment.confidence, files: files,
+        { verdict: VERDICT_NAMES.fetch(assessment.choice), confidence: assessment.confidence&.round(2), summary: assessment.summary,
+          votes: members.transform_values { |vote| member_json(vote) }, files: files,
           diff_truncated: assessment.diff_truncated, url: verdict_url(assessment.token) }
+      end
+
+      # A member's pick and its odds for that pick. A member that didn't answer has a null verdict; its error stays private.
+      def member_json(vote)
+        { model: vote["model"], verdict: VERDICT_NAMES[vote["choice"]], confidence: vote.dig("probabilities", vote["choice"])&.to_f&.round(2) }
       end
 
       def render_error(code, message, status, retry_at: nil, details: nil)
