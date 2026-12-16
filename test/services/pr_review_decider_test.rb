@@ -274,7 +274,7 @@ class PrReviewDeciderTest < ActiveSupport::TestCase
                  data.values_at("verdict", "safety_rule_raised_it_from", "agreeing_with_verdict", "did_not_answer", "most_certain", "least_certain")
     assert_not data.key?("average_lead_over_runner_up")
     assert_equal({ "vote" => "Human review", "probabilities" => { "Human review" => "55%", "LLM review" => "15%", "No review" => "30%" } }, data.dig("votes", "OpenAI"))
-    assert_equal [ { "file" => "README.md", "votes" => { "Jev" => "No review", "OpenAI" => "Human review" }, "verdict" => "LLM review" } ],
+    assert_equal [ { "file" => "README.md", "votes_on_this_file" => { "Jev" => "No review", "OpenAI" => "Human review" }, "file_verdict" => "LLM review" } ],
                  data["files_where_judges_split"]
 
     failing = { others: board[:others], writer: FakeWriter.new(error: Anthropic::Client::Error.new("down")) }
@@ -284,14 +284,20 @@ class PrReviewDeciderTest < ActiveSupport::TestCase
   end
 
   test "a unanimous board gives the writer its lead and no facts about things that didn't happen" do
-    writer = FakeWriter.new
+    writer = FakeWriter.new("All three chose Human review, OpenAI the most certain at 70%. Gemini was the least certain at 50%, " \
+                            "and no judge rated No review highly, so the safety rule did not apply. The safety rule never came into play.")
     board = { others: { "openai" => member([ 0.7, 0.2, 0.1 ]), "gemini" => member([ 0.5, 0.4, 0.1 ]) }, writer: writer }
 
-    PrReviewDecider.new(github: FakeGithub.new, jev: member([ 0.6, 0.3, 0.1 ]), **board).decide("acme/web", 7)
+    result = PrReviewDecider.new(github: FakeGithub.new, jev: member([ 0.6, 0.3, 0.1 ]), **board).decide("acme/web", 7)
+
+    # The rule didn't change the verdict, so the summary loses what Haiku said about it but keeps the rest.
+    assert_equal "All three chose Human review, OpenAI the most certain at 70%. Gemini was the least certain at 50%, and no judge rated No review highly.",
+                 result.summary
 
     data = JSON.parse(writer.prompts.sole[/\{.*\}/m])
     # Averages: human 60%, LLM 30%, no 10%.
     assert_equal({ "option" => "LLM review", "points" => 30 }, data["average_lead_over_runner_up"])
+    assert_equal [ "OpenAI", "Gemini" ], data.values_at("most_certain", "least_certain")
     assert_equal [ "Human review", "3 of 3" ], data.values_at("verdict", "agreeing_with_verdict")
     assert_empty data.keys & %w[safety_rule_raised_it_from majority_voted_otherwise did_not_answer files_where_judges_split]
   end
@@ -306,6 +312,7 @@ class PrReviewDeciderTest < ActiveSupport::TestCase
 
     data = JSON.parse(writer.prompts.sole[/\{.*\}/m])
     assert_equal "LLM review", data["verdict"]
+    assert_equal [ "Jev", nil ], data.values_at("most_certain", "least_certain") # OpenAI and Gemini tie at 45%
     assert_equal({ "option" => "Human review", "judges" => %w[OpenAI Gemini] }, data["majority_voted_otherwise"].slice("option", "judges"))
   end
 end

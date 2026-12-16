@@ -134,7 +134,8 @@ class PrReviewDecider
     def summarize(decision, votes, verdicts)
       return unless @writer
 
-      @writer.write(<<~PROMPT)
+      facts = decision_facts(decision, votes, verdicts)
+      text = @writer.write(<<~PROMPT)
         You explain how a pull request triage board reached its verdict. Don't describe the pull request or its
         code: readers already know it. Each judge estimated how likely each option is; the verdict is the option
         with the highest average, except that it is never "No review" when any judge rates "Human review" above
@@ -143,19 +144,34 @@ class PrReviewDecider
         unanimous or split vote and who dissented, a close lead, the safety rule raising the result, a majority
         that the average overruled, a judge that didn't answer, files where the judges disagreed and how each was
         settled. Mention only facts given below; anything missing below didn't happen, so mention the safety rule
-        only when safety_rule_raised_it_from is given. Quote at most two
+        only when safety_rule_raised_it_from is given. files_where_judges_split has each judge's vote on that one
+        file, which can differ from its vote on the whole pull request: say "on <file>" and don't set file votes
+        against whole-PR votes. Quote at most two
         percentages in total. Use the judge and option names exactly as given. For example: "Unanimous
         for Human review, with OpenAI the most certain at 94%. They split only on the test file, where Jev and
         Gemini's LLM review outvoted OpenAI."
 
-        #{decision_facts(decision, votes, verdicts).to_json}
+        #{facts.to_json}
       PROMPT
-        .split(/(?<=[.!?])\s+/).first(2).join(" ") # Haiku sometimes adds a third sentence restating the rule.
+      tidy_summary(text, rule_changed: facts.key?(:safety_rule_raised_it_from))
     rescue Anthropic::Client::Error
       nil
     end
 
     MAX_SPLIT_FILES = 10
+    RULE_MENTION = /safety rule|above 50%/i
+
+    # Keeps the first two sentences, since Haiku sometimes adds a third restating the rule. Unless the rule changed
+    # the verdict, drops what Haiku says about it anyway ("..., so the safety rule didn't apply"): first the clause,
+    # then any sentence still about it.
+    def tidy_summary(text, rule_changed:)
+      sentences = text.split(/(?<=[.!?])\s+/)
+      unless rule_changed
+        sentences = sentences.map { |s| s.sub(/,?\s+(?:and|so|but|while|since)\s[^.!?,]*(?:#{RULE_MENTION.source})[^.!?]*(?=[.!?]\z)/i, "") }
+                             .grep_v(RULE_MENTION)
+      end
+      sentences.first(2).join(" ").presence
+    end
 
     # What the writer may mention. Facts about things that didn't happen (no rule, no split, everyone answered)
     # are left out, because the writer otherwise reports them as news.
@@ -174,8 +190,8 @@ class PrReviewDecider
         average: labelled(decision.probabilities),
         votes: answered.to_h { |name, vote| [ MEMBER_NAMES.fetch(name), { vote: label(vote.choice), probabilities: labelled(vote.probabilities) } ] },
         agreeing_with_verdict: "#{answered.count { |_name, vote| vote.choice == decision.choice }} of #{answered.size}",
-        most_certain: (certainty.max_by(&:last).first if certainty.size > 1),
-        least_certain: (certainty.min_by(&:last).first if certainty.size > 1),
+        most_certain: only_one(certainty, certainty.values.max),
+        least_certain: only_one(certainty, certainty.values.min),
         # The rule's margin would be negative, so it's only given when the top average won.
         average_lead_over_runner_up: ({ option: label(runner_up.first), points: percent(decision.probabilities[decision.choice] - runner_up.last) } unless rule_changed),
         safety_rule_raised_it_from: (label(ranked.first.first) if rule_changed),
@@ -185,10 +201,16 @@ class PrReviewDecider
                                    end),
         did_not_answer: (missing.map { |name| MEMBER_NAMES.fetch(name) } if missing.any?),
         files_where_judges_split: (split_files.first(MAX_SPLIT_FILES).map do |verdict|
-          { file: verdict.file.filename, votes: verdict.votes.to_h { |name, choice| [ MEMBER_NAMES.fetch(name), label(choice) ] },
-            verdict: label(verdict.decision.choice) }
+          { file: verdict.file.filename, votes_on_this_file: verdict.votes.to_h { |name, choice| [ MEMBER_NAMES.fetch(name), label(choice) ] },
+            file_verdict: label(verdict.decision.choice) }
         end if split_files.any?)
       }.compact
+    end
+
+    # The judge with this certainty, unless there's a tie or only one judge, which the writer would trip over.
+    def only_one(certainty, value)
+      names = certainty.select { |_name, percent| percent == value }.keys
+      names.first if names.one? && certainty.size > 1
     end
 
     def percent(probability) = (probability.to_f * 100).round
