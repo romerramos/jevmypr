@@ -1,4 +1,4 @@
-# The decision board: asks Jev, OpenAI Decisions and Gemini Decision 1 whether a pull request needs a human
+# The decision board: asks Jev, OpenAI Decisions and Gemini Decision 2 whether a pull request needs a human
 # review, based on its description and changed files, and combines their answers into one verdict.
 # Each member gets one request that also asks the question for every changed file, so file verdicts cost a
 # few tokens and no extra requests. The members are asked at the same time; a member that fails is left out.

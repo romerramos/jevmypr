@@ -20,7 +20,7 @@ Pick a PR from your GitHub repositories and Jev reads the diff and tags it:<br>
 2. **Pick an open pull request.** Jev my PR sends its title, description, file list and diff to a **decision
    board** of three small classification models, [Jev](https://typesafe.ai),
    [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions) and
-   [Gemini Decision 1](https://aistudio.google.com/docs/models/gemini-decision-1), with one question:
+   [Gemini Decision 2](https://blog.google/innovation-and-ai/models-and-research/gemini-models/gemini-decision-2/), with one question:
    *does this PR need a review from a human?*
 3. **Read the verdict.** Each member says how likely each of three options is. The board averages them and picks
    the most likely option, but never "No review" while any member rates a human review above 50%. Claude Haiku
@@ -138,7 +138,7 @@ and `+++` lines. Patches can add up to 1 MB, but Jev reads whole patches up to 1
   "votes": {
     "jev": { "model": "jev-1.14.0", "verdict": "none", "confidence": 0.71 },
     "openai": { "model": "gpt-6-luna", "verdict": "none", "confidence": 0.93 },
-    "gemini": { "model": "gemini-decision-1", "verdict": "none", "confidence": 0.76 }
+    "gemini": { "model": "gemini-decision-2", "verdict": "none", "confidence": 0.76 }
   },
   "files": [
     { "filename": "README.md", "verdict": "none", "votes": { "jev": "none", "openai": "none", "gemini": "none" } },

@@ -2,13 +2,13 @@ require "faraday"
 require "faraday/retry"
 
 module Gemini
-  # Talks to Google's Decisions API with Gemini Decision 1. Docs: https://aistudio.google.com/docs/decisions-api
+  # Talks to Google's Decisions API with Gemini Decision 2. Docs: https://aistudio.google.com/docs/decisions-api
   # Same ask interface and Response as Jev::Client; its questions and answers already use Jev's shape.
   class DecisionsClient
     class Error < StandardError; end
 
     URL = "https://generativelanguage.googleapis.com/v1beta/decisions"
-    MODEL = "gemini-decision-1"
+    MODEL = "gemini-decision-2"
     RETRY_STATUSES = [ 429, 500, 503 ].freeze
 
     def initialize(api_key: AppSecrets[:gemini_api_key], retry_interval: 1)

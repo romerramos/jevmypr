@@ -53,11 +53,11 @@ class Api::VerdictsControllerTest < ActionDispatch::IntegrationTest
     assert_equal [ "human", 0.5, "Jev and OpenAI want a human on this login change." ], response.parsed_body.values_at("verdict", "confidence", "summary")
     assert_equal({ "jev" => { "model" => "jev-1.13.0", "verdict" => "human", "confidence" => 0.6 },
                    "openai" => { "model" => "gpt-6-luna", "verdict" => "human", "confidence" => 0.7 },
-                   "gemini" => { "model" => "gemini-decision-1", "verdict" => "llm", "confidence" => 0.7 } }, response.parsed_body["votes"])
+                   "gemini" => { "model" => "gemini-decision-2", "verdict" => "llm", "confidence" => 0.7 } }, response.parsed_body["votes"])
     assert_equal({ "jev" => "human", "openai" => "human", "gemini" => "llm" }, response.parsed_body["files"].sole["votes"])
     saved = PrAssessment.api.sole
     assert_equal %w[yes yes llm_enough], saved.votes.values_at("jev", "openai", "gemini").map { |vote| vote["choice"] }
-    assert_equal [ "jev-1.13.0", "gpt-6-luna", "gemini-decision-1" ], saved.votes.values.map { |vote| vote["model"] }
+    assert_equal [ "jev-1.13.0", "gpt-6-luna", "gemini-decision-2" ], saved.votes.values.map { |vote| vote["model"] }
     assert_equal({ "jev" => "yes", "openai" => "yes", "gemini" => "llm_enough" }, saved.files.sole["votes"])
     assert_equal [ 10, 2 ], saved.jev_request.values_at(:input_tokens, :output_tokens) # the allowance counts Jev's tokens
 
@@ -70,7 +70,7 @@ class Api::VerdictsControllerTest < ActionDispatch::IntegrationTest
     end
     assert_requested(:post, Gemini::DecisionsClient::URL) do |request|
       body = JSON.parse(request.body)
-      body["model"] == "gemini-decision-1" && JSON.parse(body["input"])["title"] == "Fix login redirect" &&
+      body["model"] == "gemini-decision-2" && JSON.parse(body["input"])["title"] == "Fix login redirect" &&
         body.dig("questions", PrReviewDecider::QUESTION_ID, "criteria").keys == %w[yes llm_enough no]
     end
     assert_requested(:post, Anthropic::Client::URL) do |request|
@@ -82,7 +82,7 @@ class Api::VerdictsControllerTest < ActionDispatch::IntegrationTest
     assert_select "span", text: "Jev and OpenAI want a human on this login change."
     assert_select "#decision-board"
     assert_select "section[aria-labelledby=decision-board] p", text: "2 of 3 agree"
-    assert_select "section[aria-labelledby=decision-board] li", text: /Gemini\s*Decisions API · gemini-decision-1.*LLM review\s*70%/m
+    assert_select "section[aria-labelledby=decision-board] li", text: /Gemini\s*Decisions API · gemini-decision-2.*LLM review\s*70%/m
   end
 
   test "the same diff sent again reuses its verdict without calling Jev" do
